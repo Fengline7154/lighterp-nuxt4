@@ -1,7 +1,6 @@
 // server/api/orders/[id]/material-requirements.get.ts
 import { usePrisma } from "~~/server/config/prisma";
 import { createBomRepository } from "~~/server/repositories/postgres/bom.repository";
-import { createOrderReservationRepository } from "~~/server/repositories/postgres/order-reservation.repository";
 import { createPurchaseOrderRepository } from "~~/server/repositories/postgres/purchase-order.repository";
 import { requirePermission } from "~~/server/utils/requirePermission";
 
@@ -20,6 +19,7 @@ export default defineEventHandler(async (event) => {
           productId: true,
           productName: true,
           quantity: true,
+          fulfilledQuantity: true,
           bomId: true,
         },
       },
@@ -28,41 +28,26 @@ export default defineEventHandler(async (event) => {
   if (!order) throw createError({ statusCode: 404 });
 
   const bomRepo = createBomRepository(prisma);
-  const reservationRepo = createOrderReservationRepository(prisma);
+  const purchaseOrderRepo = createPurchaseOrderRepository(prisma);
 
-  // 1. 查本订单已预留的物料量
-  const reservations = await reservationRepo.findMany(
-    { orderId },
-    { page: 1, limit: 1000 },
-  );
-  const orderReservedMap = new Map<string, number>();
-  for (const r of reservations.data) {
-    if (r.type === "MATERIAL_RESERVE") {
-      const net =
-        Number(r.quantity) - Number(r.consumedQty) - Number(r.released);
-      orderReservedMap.set(
-        r.productId,
-        (orderReservedMap.get(r.productId) || 0) + net,
-      );
-    }
-  }
-
-  // 2. 只查 BOM 直接子物料需求（不展到底）
+  // 1. 汇总 BOM 直接子物料需求（不展到底）
   const materialMap = new Map<
     string,
     { productName: string; demand: number }
   >();
 
   for (const item of order.items) {
-    let bomId = item.bomId;
+    let bomId: string | null = item.bomId;
     if (!bomId) {
       const publishedBom = await bomRepo.findActiveByProductId(item.productId);
       if (publishedBom) bomId = publishedBom.id;
     }
-
     if (!bomId) continue;
 
-    // 查 BOM 直接子物料
+    // 按剩余需求计算，与库存页 / 缺料分析口径保持一致
+    const remaining = Number(item.quantity) - Number(item.fulfilledQuantity);
+    if (remaining <= 0) continue;
+
     const bom = await prisma.bom.findUnique({
       where: { id: bomId },
       include: {
@@ -73,11 +58,10 @@ export default defineEventHandler(async (event) => {
         },
       },
     });
-
     if (!bom) continue;
 
     for (const bomItem of bom.items) {
-      const demand = Number(bomItem.quantity) * Number(item.quantity);
+      const demand = Number(bomItem.quantity) * remaining;
       const materialId = bomItem.materialId;
       const existing = materialMap.get(materialId);
       materialMap.set(materialId, {
@@ -87,7 +71,7 @@ export default defineEventHandler(async (event) => {
     }
   }
 
-  // 3. 补产品名 + 查库存
+  // 2. 补产品名并查库存
   const productIds = [...materialMap.keys()];
   const products = await prisma.product.findMany({
     where: { id: { in: productIds } },
@@ -101,51 +85,32 @@ export default defineEventHandler(async (event) => {
   const invMap = new Map(inventories.map((i) => [i.productId, i]));
 
   // 在途（采购已下单未入库量）
-  const purchaseOrderRepo = createPurchaseOrderRepository(prisma);
   const inTransitMap =
     await purchaseOrderRepo.sumInTransitByProductIds(productIds);
 
-  // 4. 计算缺口
-  const isApproved = order.status !== "PENDING";
+  // 3. 统一口径：缺口 = max(0, 需求 − 总库存)，预计缺口再扣在途
   const result = [...materialMap.entries()].map(([materialId, data]) => {
-    const p = productMap.get(materialId);
+    const product = productMap.get(materialId);
     const inv = invMap.get(materialId);
-    const availableQty = inv
-      ? Math.max(0, Number(inv.quantity) - Number(inv.reservedQty))
-      : 0;
-    const totalStock = inv ? Number(inv.quantity) : 0;
-
-    // 已审批：本订单已预留的加回来
-    const orderReserved = orderReservedMap.get(materialId) || 0;
-    const effectiveAvailable = isApproved
-      ? availableQty + orderReserved
-      : availableQty;
-
-    const demandNum = data.demand;
-    const shortage = Math.max(0, demandNum - effectiveAvailable);
-
-    // 在途与预计缺口（缺口扣除在途后的剩余）
+    const stock = inv ? Number(inv.quantity) : 0;
+    const reserved = inv ? Number(inv.reservedQty) : 0;
     const inTransitDecimal = inTransitMap.get(materialId);
     const inTransit = inTransitDecimal ? Number(inTransitDecimal.toString()) : 0;
-    const expectedAvailable = effectiveAvailable + inTransit;
-    const expectedShortage = Math.max(0, demandNum - expectedAvailable);
+    const demand = data.demand;
 
     return {
       productId: materialId,
-      productName: p?.name || data.productName || materialId,
-      unit: p?.unit || "",
-      category: p?.category || "",
-      demand: demandNum,
-      totalStock,
-      availableQty,
-      orderReserved: isApproved ? orderReserved : undefined,
-      effectiveAvailable,
-      shortage,
+      productName: product?.name || data.productName || materialId,
+      unit: product?.unit || "",
+      category: product?.category || "",
+      demand,
+      stock,
+      reserved,
       inTransit,
-      expectedAvailable,
-      expectedShortage,
+      shortage: Math.max(0, demand - stock),
+      expectedShortage: Math.max(0, demand - stock - inTransit),
     };
   });
 
-  return { data: result, isApproved };
+  return { data: result };
 });

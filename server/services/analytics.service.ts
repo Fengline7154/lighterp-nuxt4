@@ -1,7 +1,7 @@
 // server/services/analytics.service.ts
 import type { PrismaClient } from "~~/prisma/generated/client";
 import { createBomRepository } from "~~/server/repositories/postgres/bom.repository";
-import { createPurchaseOrderRepository } from "~~/server/repositories/postgres/purchase-order.repository";
+import { createMaterialShortageService } from "~~/server/services/material-shortage.service";
 import {
   createDecimal,
   type IDecimal,
@@ -9,7 +9,7 @@ import {
 
 export const createAnalyticsService = (prisma: PrismaClient) => {
   const bomRepo = createBomRepository(prisma);
-  const purchaseOrderRepo = createPurchaseOrderRepository(prisma);
+  const materialShortageService = createMaterialShortageService(prisma);
 
   return {
     /** 仪表盘汇总 */
@@ -124,240 +124,51 @@ export const createAnalyticsService = (prisma: PrismaClient) => {
       };
     },
 
-    // ==================== getShortage（展到底 + 预留被抽调处理 + 优先使用订单 BOM 快照） ====================
+    // ==================== getShortage（统一口径：净需求 − 总库存） ====================
     async getShortage() {
-      const producingOrders = await prisma.order.findMany({
-        where: { status: { in: ["APPROVED", "PRODUCING"] } },
-        include: {
-          items: {
-            select: {
-              id: true,
-              productId: true,
-              productName: true,
-              quantity: true,
-              fulfilledQuantity: true,
-              bomId: true,
-            },
-          },
-        },
-      });
+      const { entries, totalOrders } = await materialShortageService.compute();
 
-      if (producingOrders.length === 0) {
-        return { shortages: [], totalOrders: 0 };
+      // 只返回存在缺口的物料
+      const shortageEntries = [...entries.values()].filter((e) =>
+        e.shortage.gt(0),
+      );
+
+      if (shortageEntries.length === 0) {
+        return { shortages: [], totalOrders };
       }
 
-      // 展到底：把有 BOM 的物料递归展开成最底层物料
-      const expandBomToBottom = async (
-        bomId: string,
-        productName: string,
-        parentQuantity: IDecimal,
-        depth: number = 0,
-      ): Promise<Map<string, { productName: string; quantity: IDecimal }>> => {
-        const result = new Map<
-          string,
-          { productName: string; quantity: IDecimal }
-        >();
-        if (depth >= 10 || parentQuantity.lte(0)) return result;
-
-        // 直接查 bomId 的 BOM
-        const bom = await prisma.bom.findUnique({
-          where: { id: bomId },
-          include: {
-            items: {
-              include: {
-                material: { select: { name: true } },
-              },
-            },
-          },
-        });
-
-        if (!bom || bom.items.length === 0) {
-          // 无 BOM：视为最底层物料
-          result.set(bomId, { productName, quantity: parentQuantity });
-          return result;
-        }
-
-        for (const bomItem of bom.items) {
-          const childQty = createDecimal(String(bomItem.quantity)).times(
-            parentQuantity,
-          );
-
-          // 子物料可能还有子 BOM，递归展开
-          const subBom = await bomRepo.findActiveByProductId(
-            bomItem.materialId,
-          );
-          if (subBom) {
-            const childResult = await expandBomToBottom(
-              subBom.id,
-              bomItem.material?.name || bomItem.materialName,
-              childQty,
-              depth + 1,
-            );
-            for (const [matId, matData] of childResult) {
-              const existing = result.get(matId);
-              if (existing) {
-                existing.quantity = existing.quantity.plus(matData.quantity);
-              } else {
-                result.set(matId, {
-                  productName: matData.productName,
-                  quantity: matData.quantity,
-                });
-              }
-            }
-          } else {
-            const existing = result.get(bomItem.materialId);
-            if (existing) {
-              existing.quantity = existing.quantity.plus(childQty);
-            } else {
-              result.set(bomItem.materialId, {
-                productName: bomItem.material?.name || bomItem.materialName,
-                quantity: childQty,
-              });
-            }
-          }
-        }
-        return result;
-      };
-
-      // 汇总所有订单的底层物料需求
-      const materialMap = new Map<
-        string,
-        {
-          productName: string;
-          productCode: string;
-          unit: string;
-          orders: Array<{ orderCode: string; demand: string; source: string }>;
-        }
-      >();
-
-      for (const order of producingOrders) {
-        for (const item of order.items) {
-          const totalQty = createDecimal(String(item.quantity));
-          const fulfilled = createDecimal(String(item.fulfilledQuantity));
-          const remaining = totalQty.minus(fulfilled);
-          if (remaining.lte(0)) continue;
-
-          // 优先用订单明细锁定的 bomId，没有则查标准 BOM
-          let bomId = item.bomId;
-          if (!bomId) {
-            const publishedBom = await bomRepo.findActiveByProductId(
-              item.productId,
-            );
-            if (publishedBom) bomId = publishedBom.id;
-          }
-
-          if (!bomId) continue;
-
-          const expandedMaterials = await expandBomToBottom(
-            bomId,
-            item.productName,
-            remaining,
-            0,
-          );
-
-          for (const [materialId, matData] of expandedMaterials) {
-            const existing = materialMap.get(materialId);
-            const entry = {
-              orderCode: order.orderCode,
-              demand: matData.quantity.toString(),
-              source: `${item.productName}(BOM)`,
-            };
-            if (existing) {
-              existing.orders.push(entry);
-            } else {
-              const material = await prisma.product.findUnique({
-                where: { id: materialId },
-                select: { name: true, code: true, unit: true },
-              });
-              materialMap.set(materialId, {
-                productName: material?.name || matData.productName,
-                productCode: material?.code || materialId,
-                unit: material?.unit || "",
-                orders: [entry],
-              });
-            }
-          }
-        }
-      }
-
-      // 查所有涉及物料的库存
-      const allMaterialIds = [...materialMap.keys()];
-      const inventories = await prisma.inventory.findMany({
-        where: { productId: { in: allMaterialIds } },
+      // 补充产品编码 / 名称 / 单位
+      const products = await prisma.product.findMany({
+        where: { id: { in: shortageEntries.map((e) => e.productId) } },
+        select: { id: true, name: true, code: true, unit: true },
       });
-      const invMap = new Map(inventories.map((i) => [i.productId, i]));
+      const productMap = new Map(products.map((p) => [p.id, p]));
 
-      // 在途（采购已下单未入库量）
-      const inTransitMap =
-        await purchaseOrderRepo.sumInTransitByProductIds(allMaterialIds);
+      const shortages = shortageEntries.map((entry) => {
+        const product = productMap.get(entry.productId);
+        return {
+          productId: entry.productId,
+          productCode: product?.code || entry.productId,
+          productName: product?.name || entry.productId,
+          unit: product?.unit || "",
+          demand: entry.demand.toString(),
+          stock: entry.stock.toString(),
+          reserved: entry.reserved.toString(),
+          realShortage: entry.shortage.toString(),
+          inTransit: entry.inTransit.toString(),
+          expectedShortage: entry.expectedShortage.toString(),
+          orderCount: new Set(entry.sources.map((s) => s.orderCode)).size,
+        };
+      });
 
-      // 计算缺口（考虑预留被抽调）
-      const shortages: Array<{
-        productId: string;
-        productCode: string;
-        productName: string;
-        unit: string;
-        demand: string;
-        available: string;
-        realShortage: string;
-        inTransit: string;
-        expectedShortage: string;
-        orderCount: number;
-      }> = [];
-
-      for (const [productId, data] of materialMap) {
-        const totalDemand = data.orders.reduce(
-          (s, o) => s.plus(createDecimal(o.demand)),
-          createDecimal(0),
+      shortages.sort((a, b) => {
+        const diff = createDecimal(b.realShortage).minus(
+          createDecimal(a.realShortage),
         );
-        const inv = invMap.get(productId);
-        const totalStock = inv
-          ? createDecimal(String(inv.quantity))
-          : createDecimal(0);
-        const reservedQty = inv
-          ? createDecimal(String(inv.reservedQty))
-          : createDecimal(0);
-        const availableQty = totalStock.minus(reservedQty);
+        return diff.gt(0) ? 1 : diff.lt(0) ? -1 : 0;
+      });
 
-        let realShortage: IDecimal;
-        if (availableQty.lt(0)) {
-          // 预留被抽调：缺口 = 需求 + 被抽调的量
-          realShortage = totalDemand.plus(availableQty.negated());
-        } else {
-          realShortage = totalDemand.minus(availableQty);
-        }
-        if (realShortage.lt(0)) realShortage = createDecimal(0);
-
-        const inTransit = inTransitMap.get(productId) || createDecimal(0);
-        // 预计缺口 = 实际缺口扣除在途后的剩余，最小为 0
-        let expectedShortage = realShortage.minus(inTransit);
-        if (expectedShortage.lt(0)) expectedShortage = createDecimal(0);
-
-        if (realShortage.gt(0)) {
-          shortages.push({
-            productId,
-            productCode: data.productCode,
-            productName: data.productName,
-            unit: data.unit || "",
-            demand: totalDemand.toString(),
-            available: availableQty.gt(0) ? availableQty.toString() : "0",
-            realShortage: realShortage.toString(),
-            inTransit: inTransit.toString(),
-            expectedShortage: expectedShortage.toString(),
-            orderCount: data.orders.length,
-          });
-        }
-      }
-
-      return {
-        shortages: shortages.sort((a, b) => {
-          const diff = createDecimal(b.realShortage).minus(
-            createDecimal(a.realShortage),
-          );
-          return diff.gt(0) ? 1 : diff.lt(0) ? -1 : 0;
-        }),
-        totalOrders: producingOrders.length,
-      };
+      return { shortages, totalOrders };
     },
 
     // ==================== getShortageDetail（展到底，优先使用订单 BOM 快照） ====================

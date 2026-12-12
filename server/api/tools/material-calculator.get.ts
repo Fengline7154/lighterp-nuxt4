@@ -45,26 +45,25 @@ export default defineEventHandler(async (event) => {
   const result = [...materialMap.entries()].map(([materialId, demand]) => {
     const p = productMap.get(materialId);
     const inv = invMap.get(materialId);
-    const available = inv
-      ? Math.max(0, Number(inv.quantity) - Number(inv.reservedQty))
-      : 0;
+    const stock = inv ? Number(inv.quantity) : 0;
+    const reserved = inv ? Number(inv.reservedQty) : 0;
     const demandNum = Number(demand.toString());
-    const shortage = Math.max(0, demandNum - available);
 
-    // 在途与预计缺口（缺口扣除在途后的剩余）
+    // 在途（采购已下单未入库量）
     const inTransitDecimal = inTransitMap.get(materialId);
     const inTransit = inTransitDecimal ? Number(inTransitDecimal.toString()) : 0;
-    const expectedShortage = Math.max(0, shortage - inTransit);
 
+    // 统一口径：缺口 = max(0, 需求 − 总库存)，预计缺口再扣在途
     return {
       productId: materialId,
       productName: p?.name || materialId,
       unit: p?.unit || "",
       demand: demandNum,
-      available,
-      shortage,
+      stock,
+      reserved,
       inTransit,
-      expectedShortage,
+      shortage: Math.max(0, demandNum - stock),
+      expectedShortage: Math.max(0, demandNum - stock - inTransit),
     };
   });
 

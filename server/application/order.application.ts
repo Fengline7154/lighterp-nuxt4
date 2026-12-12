@@ -391,10 +391,18 @@ export const createOrderApplication = (prisma: PrismaClient) => {
   ) {
     const warnings: string[] = [];
 
-    await bomService.snapshotToOrderItems(
+    const { missing } = await bomService.snapshotToOrderItems(
       order.items.map((i: any) => ({ id: i.id, productId: i.productId })),
       txCtx,
     );
+
+    // 无 BOM 时仅提示不阻断：小厂常见"先下单、后建 BOM"
+    for (const item of missing) {
+      const target = order.items.find((i: any) => i.id === item.id);
+      warnings.push(
+        `产品 ${target?.productName || item.productId} 尚无 BOM，库存页缺口将按 0 计算，请及时补建或绑定`,
+      );
+    }
 
     const reserveInputs: Record<string, number> = {};
     if (data.reservations) {
@@ -1126,6 +1134,99 @@ export const createOrderApplication = (prisma: PrismaClient) => {
       });
     },
     //倒冲替代
+    /**
+     * 为未锁定 BOM 的订单明细绑定产品当前 BOM
+     *
+     * 仅对 bomId 为空的明细生效，已锁定的明细请使用「更换 BOM」。
+     * 直接指向产品当前非废弃 BOM，不做克隆，避免产生多余的订单专属 BOM。
+     * 注意：本操作不补建物料预留。
+     */
+    async bindBom(ctx: RequestContext, rawdata: unknown) {
+      const { orderItemId, bomId } = rawdata as {
+        orderItemId: string;
+        bomId?: string;
+      };
+
+      return prisma.$transaction(async (tx) => {
+        const txCtx = createPrismaTxContext(tx);
+
+        const orderItem = await orderItemService.findByIdWithProduct(
+          orderItemId,
+          txCtx,
+        );
+        if (!orderItem) {
+          throw createError({ statusCode: 404, message: "订单明细不存在" });
+        }
+        if (orderItem.bomId) {
+          throw createError({
+            statusCode: 400,
+            message: "该明细已锁定 BOM，请使用「更换 BOM」",
+          });
+        }
+
+        const order = await orderService.getOrderById(orderItem.orderId);
+        if (!order) {
+          throw createError({ statusCode: 404, message: "订单不存在" });
+        }
+        if (
+          !["PENDING", "APPROVED", "PRODUCING", "SAMPLING"].includes(
+            order.status,
+          )
+        ) {
+          throw createError({
+            statusCode: 400,
+            message: `订单状态 ${order.status} 不允许绑定 BOM`,
+          });
+        }
+
+        const bom = bomId
+          ? await bomService.getById(bomId)
+          : await bomService.findActiveByProductId(orderItem.productId, txCtx);
+        if (!bom) {
+          throw createError({
+            statusCode: 400,
+            message: "该产品尚无可用 BOM，请先创建 BOM",
+          });
+        }
+        if (bom.productId !== orderItem.productId) {
+          throw createError({
+            statusCode: 400,
+            message: "所选 BOM 与订单明细的产品不匹配",
+          });
+        }
+        if (bom.status === "OBSOLETED") {
+          throw createError({
+            statusCode: 400,
+            message: "所选 BOM 已废弃，请选择其他版本",
+          });
+        }
+
+        await orderItemService.snapshotBom(
+          orderItemId,
+          bom.id,
+          bom.version,
+          txCtx,
+        );
+
+        await auditService.log(
+          ctx.operatorId,
+          "Order",
+          orderItem.orderId,
+          "BIND_BOM",
+          {
+            remark: `订单明细绑定 BOM ${bom.bomCode} v${bom.version}（未生成物料预留）`,
+          },
+        );
+
+        return {
+          orderItemId,
+          bomId: bom.id,
+          bomVersion: bom.version,
+          bomCode: bom.bomCode,
+        };
+      });
+    },
+
     async replaceBomMaterials(ctx: RequestContext, rawdata: unknown) {
       const { orderItemId, replacements } = rawdata as {
         orderItemId: string;

@@ -7,6 +7,7 @@ import { createProductService } from "~~/server/services/product.service";
 import { createAuditService } from "~~/server/services/audit.service";
 import { createPrismaTxContext } from "~~/server/infrastructure/tx";
 import { createReservationService } from "../services/reservation.service";
+import { createMaterialShortageService } from "../services/material-shortage.service";
 import {
   createDecimal,
   toPrismaDecimal,
@@ -21,6 +22,7 @@ import { createBomService } from "../services/bom.service";
 
 export const createInventoryApplication = (prisma: PrismaClient) => {
   const inventoryService = createInventoryService(prisma);
+  const materialShortageService = createMaterialShortageService(prisma);
   const invLogService = createInventoryLogService(prisma);
   const costService = createCostService(prisma);
   const productService = createProductService(prisma);
@@ -81,6 +83,44 @@ export const createInventoryApplication = (prisma: PrismaClient) => {
   // ==================== 对外暴露 ====================
 
   return {
+    /** 库存列表：合并统一口径的缺口、在途与预计值 */
+    async getList(params: {
+      page: number;
+      limit: number;
+      sortField?: string;
+      sortDir?: string;
+      keyword?: string;
+    }) {
+      const result = await inventoryService.getList(
+        params.page,
+        params.limit,
+        params.sortField,
+        params.sortDir,
+        params.keyword,
+      );
+
+      // 全量缺口快照（含在途），按当前页产品取子集
+      const { entries } = await materialShortageService.compute();
+
+      result.data = result.data.map((row: any) => {
+        const entry = entries.get(row.productId);
+        const inTransit = entry?.inTransit ?? createDecimal(0);
+        const available = createDecimal(String(row.availableQty));
+
+        return {
+          ...row,
+          shortageQty: (entry?.shortage ?? createDecimal(0)).toString(),
+          inTransit: inTransit.toString(),
+          expectedAvailableQty: available.plus(inTransit).toString(),
+          expectedShortageQty: (
+            entry?.expectedShortage ?? createDecimal(0)
+          ).toString(),
+        };
+      });
+
+      return result;
+    },
+
     async addStock(ctx: RequestContext, rawdata: unknown) {
       const data = rawdata as {
         productId: string;

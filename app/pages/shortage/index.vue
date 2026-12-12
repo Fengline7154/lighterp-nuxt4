@@ -20,6 +20,11 @@
             <th
               class="text-right px-4 py-3 text-xs font-medium text-slate-500 uppercase"
             >
+              已预留
+            </th>
+            <th
+              class="text-right px-4 py-3 text-xs font-medium text-slate-500 uppercase"
+            >
               在途
             </th>
             <th
@@ -61,7 +66,10 @@
             class="hover:bg-blue-50/30 odd:bg-white even:bg-slate-50 transition"
           >
             <td class="px-4 py-3 text-sm font-medium">{{ s.productName }}</td>
-            <td class="px-4 py-3 text-sm text-right">{{ s.available }}</td>
+            <td class="px-4 py-3 text-sm text-right">{{ s.stock }}</td>
+            <td class="px-4 py-3 text-sm text-right text-slate-500">
+              {{ s.reserved }}
+            </td>
             <td class="px-4 py-3 text-sm text-right text-slate-500">
               {{ s.inTransit }}
             </td>
@@ -103,7 +111,11 @@
         <div class="grid grid-cols-2 gap-2 text-center text-sm">
           <div>
             <span class="text-xs text-slate-400 block">库存</span
-            >{{ s.available }}
+            >{{ s.stock }}
+          </div>
+          <div>
+            <span class="text-xs text-slate-400 block">已预留</span
+            >{{ s.reserved }}
           </div>
           <div>
             <span class="text-xs text-slate-400 block">在途</span

@@ -62,7 +62,12 @@
                 <th
                   class="text-right px-4 py-2 text-xs font-medium text-slate-500 uppercase"
                 >
-                  可用库存
+                  库存总量
+                </th>
+                <th
+                  class="text-right px-4 py-2 text-xs font-medium text-slate-500 uppercase"
+                >
+                  已预留
                 </th>
                 <th
                   class="text-right px-4 py-2 text-xs font-medium text-slate-500 uppercase"
@@ -92,7 +97,10 @@
                   <span class="text-xs text-slate-400">{{ m.unit }}</span>
                 </td>
                 <td class="px-4 py-2 text-right">{{ m.demand }}</td>
-                <td class="px-4 py-2 text-right">{{ m.available }}</td>
+                <td class="px-4 py-2 text-right">{{ m.stock }}</td>
+                <td class="px-4 py-2 text-right text-slate-500">
+                  {{ m.reserved }}
+                </td>
                 <td class="px-4 py-2 text-right text-slate-500">
                   {{ m.inTransit }}
                 </td>
@@ -126,7 +134,8 @@
             </div>
             <div class="flex flex-wrap gap-x-3 justify-between text-xs mt-1">
               <span>需求: {{ m.demand }}</span>
-              <span>可用: {{ m.available }}</span>
+              <span>库存: {{ m.stock }}</span>
+              <span>已预留: {{ m.reserved }}</span>
               <span>在途: {{ m.inTransit }}</span>
               <span
                 :class="m.shortage > 0 ? 'text-red-600' : 'text-green-600'"

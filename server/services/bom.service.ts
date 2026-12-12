@@ -312,6 +312,7 @@ export const createBomService = (prisma: PrismaClient) => {
     } /**
      * 锁定 BOM 快照到订单明细（审批/打样完成时调用）
      * orderItemRepo 需要通过 prisma 透传，这里直接调 txCtx.prisma
+     * @returns missing 未能找到非废弃 BOM 的明细
      */,
     async snapshotToOrderItems(
       items: Array<{ id: string; productId: string }>,
@@ -319,6 +320,7 @@ export const createBomService = (prisma: PrismaClient) => {
     ) {
       const orderItemService = createOrderItemService(prisma);
       return runInTransaction(tx, prisma, async (txCtx) => {
+        const missing: Array<{ id: string; productId: string }> = [];
         for (const item of items) {
           const publishedBom = await bomRepo.findActiveByProductId(
             item.productId,
@@ -331,8 +333,11 @@ export const createBomService = (prisma: PrismaClient) => {
               publishedBom.version,
               txCtx,
             );
+          } else {
+            missing.push(item);
           }
         }
+        return { missing };
       });
     },
   };

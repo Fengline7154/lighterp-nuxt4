@@ -68,6 +68,11 @@
                 <th
                   class="text-right px-4 py-2 text-xs font-medium text-slate-500 uppercase"
                 >
+                  库存总量
+                </th>
+                <th
+                  class="text-right px-4 py-2 text-xs font-medium text-slate-500 uppercase"
+                >
                   在途
                 </th>
                 <th
@@ -93,6 +98,9 @@
                   <span class="text-xs text-slate-400">{{ m.unit }}</span>
                 </td>
                 <td class="px-4 py-2 text-right">{{ m.demand }}</td>
+                <td class="px-4 py-2 text-right text-slate-500">
+                  {{ m.stock }}
+                </td>
                 <td class="px-4 py-2 text-right text-slate-500">
                   {{ m.inTransit }}
                 </td>
@@ -126,6 +134,7 @@
             </div>
             <div class="flex flex-wrap gap-x-3 justify-between text-xs mt-1">
               <span>需求: {{ m.demand }}</span>
+              <span>库存: {{ m.stock }}</span>
               <span>在途: {{ m.inTransit }}</span>
               <span
                 :class="m.shortage > 0 ? 'text-red-600' : 'text-green-600'"
@@ -626,13 +635,42 @@
               :key="item.id"
               :value="item.id"
             >
-              {{ item.productName }}
+              {{ item.productName }}{{ item.bomId ? "" : "（未锁定 BOM）" }}
             </option>
           </select>
         </div>
 
-        <!-- 替换列表 -->
-        <div class="space-y-3 mb-4">
+        <!-- 未锁定 BOM：直接绑定产品 BOM -->
+        <div
+          v-if="replaceBomForm.orderItemId && !selectedItemHasBom"
+          class="border border-amber-200 bg-amber-50 rounded-lg p-3 space-y-3 mb-4"
+        >
+          <p class="text-sm text-amber-700">
+            该明细尚未锁定 BOM，缺口将按 0 计算。请绑定产品的 BOM 后重新计算。
+          </p>
+          <select
+            v-model="selectedBomId"
+            class="w-full min-h-[44px] border border-slate-300 rounded-lg px-3 py-2 text-sm bg-white"
+          >
+            <option value="">使用产品当前 BOM（默认）</option>
+            <option
+              v-for="bom in productBomOptions"
+              :key="bom.id"
+              :value="bom.id"
+            >
+              {{ bom.bomCode }} v{{ bom.version }}（{{ bom.status }}）
+            </option>
+          </select>
+          <button
+            @click="goCreateBom"
+            class="text-sm text-blue-600 hover:text-blue-800"
+          >
+            该产品还没有 BOM？去创建 →
+          </button>
+        </div>
+
+        <!-- 已锁定 BOM：替换物料 -->
+        <div v-if="selectedItemHasBom" class="space-y-3 mb-4">
           <div
             v-for="(row, index) in replaceBomRows"
             :key="index"
@@ -674,6 +712,7 @@
         </div>
 
         <button
+          v-if="selectedItemHasBom"
           @click="addReplaceBomRow"
           class="min-h-[44px] w-full px-4 py-2 bg-blue-500 text-white rounded-lg hover:bg-blue-600 transition text-sm"
         >
@@ -682,10 +721,19 @@
 
         <div class="flex gap-2 mt-4">
           <button
+            v-if="selectedItemHasBom"
             @click="handleReplaceBom"
             class="flex-1 min-h-[44px] bg-orange-500 text-white py-2 rounded-lg hover:bg-orange-600 transition text-sm"
           >
             确认更换
+          </button>
+          <button
+            v-else
+            :disabled="!replaceBomForm.orderItemId"
+            @click="handleBindBom"
+            class="flex-1 min-h-[44px] bg-blue-500 text-white py-2 rounded-lg hover:bg-blue-600 transition text-sm disabled:opacity-40"
+          >
+            确认绑定 BOM
           </button>
           <button
             @click="showReplaceBomModal = false"
@@ -2170,7 +2218,7 @@ const handleApproveWithReservations = async () => {
       const msg = shortages
         .map(
           (m: any) =>
-            `${m.productName}: 需求${m.demand}，可用${m.effectiveAvailable}，缺口${m.shortage}`,
+            `${m.productName}: 需求${m.demand}，库存${m.stock}，缺口${m.shortage}`,
         )
         .join("\n");
       if (!confirm(`以下物料可能不足：\n\n${msg}\n\n是否继续审批？`)) return;
@@ -2311,6 +2359,17 @@ const replaceBomRows = reactive<
   }>
 >([]);
 
+// ===== 绑定 BOM（明细未锁定 BOM 时使用）=====
+const productBomOptions = ref<any[]>([]);
+const selectedBomId = ref("");
+
+const selectedOrderItem = computed(() =>
+  (order.value?.items || []).find(
+    (i: any) => i.id === replaceBomForm.orderItemId,
+  ),
+);
+const selectedItemHasBom = computed(() => !!selectedOrderItem.value?.bomId);
+
 const currentBomItems = ref<any[]>([]);
 const showOldMaterialPicker = ref<number | null>(null);
 const showNewMaterialPicker = ref<number | null>(null);
@@ -2339,6 +2398,8 @@ const openReplaceBomModal = async () => {
   replaceBomForm.orderItemId = "";
   replaceBomRows.length = 0;
   currentBomItems.value = [];
+  productBomOptions.value = [];
+  selectedBomId.value = "";
   showReplaceBomModal.value = true;
 };
 
@@ -2356,10 +2417,32 @@ const addReplaceBomRow = () => {
 watch(
   () => replaceBomForm.orderItemId,
   async (val) => {
+    currentBomItems.value = [];
+    productBomOptions.value = [];
+    selectedBomId.value = "";
     if (!val) return;
+    const item = order.value?.items?.find((i: any) => i.id === val);
+    if (!item) return;
+    // 未锁定 BOM：加载该产品的候选 BOM 供选择
+    if (!item.bomId) {
+      try {
+        const res = await $fetch("/api/bom", {
+          query: {
+            productId: item.productId,
+            showAll: "true",
+            page: 1,
+            limit: 50,
+          },
+        });
+        productBomOptions.value = ((res as any)?.data || []).filter(
+          (b: any) => b.status !== "OBSOLETED",
+        );
+      } catch {
+        productBomOptions.value = [];
+      }
+      return;
+    }
     try {
-      const item = order.value?.items?.find((i: any) => i.id === val);
-      if (!item?.bomId) return;
       const bom = await $fetch(`/api/bom/${item.bomId}`);
       currentBomItems.value = (bom as any)?.items || [];
     } catch {
@@ -2393,6 +2476,31 @@ const selectNewMaterial = (index: number, product: any) => {
   row.newMaterialId = product.id;
   row.newMaterialName = product.name;
   showNewMaterialPicker.value = null;
+};
+
+// 绑定 BOM：直接指向产品当前 BOM（不克隆、不补物料预留）
+const handleBindBom = async () => {
+  const item = selectedOrderItem.value;
+  if (!item) return toast.error("请选择产品");
+
+  try {
+    await apiFetch(`/api/orders/${route.params.id}/bind-bom`, {
+      method: "POST",
+      body: {
+        orderItemId: item.id,
+        bomId: selectedBomId.value || undefined,
+      },
+    });
+    toast.success("BOM 已绑定，缺口将按新 BOM 重新计算");
+    showReplaceBomModal.value = false;
+    await loadOrder();
+  } catch (e: any) {
+    toast.error(e, "绑定 BOM 失败");
+  }
+};
+
+const goCreateBom = () => {
+  navigateTo("/bom/create");
 };
 
 const handleReplaceBom = async () => {
