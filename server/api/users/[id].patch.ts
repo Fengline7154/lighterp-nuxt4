@@ -44,7 +44,8 @@ export default defineEventHandler(async (event) => {
   }
   if (isAdmin) {
     //如果是管理员对用户进行信息更新,解除其由于登录失败过多触发的封禁
-    redis["security"].del(`login:lock:${id}`);
+    //失败不阻塞主流程，同时避免未捕获的 Promise 拒绝
+    redis["security"].del(`login:lock:${id}`).catch(() => {});
   }
   return await userService.updateUser(id, data, event.context.auth.user.id);
 });

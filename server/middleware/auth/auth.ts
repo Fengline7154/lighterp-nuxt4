@@ -26,7 +26,16 @@ export default defineEventHandler(async (event) => {
     return;
   }
 
-  const sessionData = await redis["session"].get(payload.jti);
+  let sessionData: any = null;
+  try {
+    sessionData = await redis["session"].get(payload.jti);
+  } catch {
+    // Redis 不可用时返回明确的服务不可用，避免裸 500
+    throw createError({
+      statusCode: 503,
+      message: "认证服务暂不可用，请稍后重试",
+    });
+  }
 
   if (!sessionData) return;
 

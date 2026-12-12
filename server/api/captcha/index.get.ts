@@ -13,7 +13,9 @@ export default defineEventHandler(async (event) => {
       },
       message: "验证码生成成功",
     };
-  } catch (error) {
+  } catch (error: any) {
+    // 已带状态码的错误（如 503 服务不可用）直接透出
+    if (error?.statusCode) throw error;
     throw createError({
       statusCode: 500,
       message: "验证码生成失败",

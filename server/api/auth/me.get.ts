@@ -26,7 +26,15 @@ export default defineEventHandler(async (event) => {
   }
 
   // 3. 从 Redis session 取用户信息（和中间件一致）
-  const sessionData = await redis["session"].get(payload.jti);
+  let sessionData: any = null;
+  try {
+    sessionData = await redis["session"].get(payload.jti);
+  } catch {
+    throw createError({
+      statusCode: 503,
+      message: "认证服务暂不可用，请稍后重试",
+    });
+  }
   if (!sessionData?.userId)
     throw createError({ statusCode: 401, message: "会话已过期" });
   const res = await createUserService(usePrisma()).getUserById(

@@ -60,12 +60,19 @@ export async function createCaptcha() {
     config.brcyptSalt,
   );
 
-  // 存 Redis
-  await captchaStorage.set(
-    `captcha:${sessionId}`,
-    { code: captchaCodeHash, attempts: 0, createdAt: Date.now() },
-    { ttl: DefaultConfig.ttl },
-  );
+  // 存 Redis（写入失败说明验证码存储不可用，返回明确错误而非 500）
+  try {
+    await captchaStorage.set(
+      `captcha:${sessionId}`,
+      { code: captchaCodeHash, attempts: 0, createdAt: Date.now() },
+      { ttl: DefaultConfig.ttl },
+    );
+  } catch {
+    throw createError({
+      statusCode: 503,
+      message: "验证码服务暂不可用，请稍后重试",
+    });
+  }
 
   return {
     sessionId,
@@ -88,6 +95,8 @@ export async function verifyCaptcha(
   message: string;
   remainingAttempts?: number;
   shouldRegenerate?: boolean;
+  /** 存储不可用（Redis 故障）时为 true，调用方应返回 503 */
+  serviceUnavailable?: boolean;
 }> {
   try {
     const key = `captcha:${sessionId}`;
@@ -152,8 +161,9 @@ export async function verifyCaptcha(
     console.error("验证码验证失败:", error);
     return {
       success: false,
-      message: "验证过程出错，请重试",
+      message: "验证码服务暂不可用，请稍后重试",
       shouldRegenerate: true,
+      serviceUnavailable: true,
     };
   }
 }

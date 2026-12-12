@@ -17,6 +17,30 @@ export const createAuthService = (prisma: PrismaClient) => {
   const userRepo = createUserRepository(prisma);
   const tokenService = new TokenService();
 
+  // 登录安全计数（失败次数 / 锁定 / IP 限流）属于辅助能力：
+  // Redis 异常时降级为"不计数、不拦截"，避免缓存故障直接打断登录流程
+  const safeSecurityGet = async <T = any>(key: string): Promise<T | null> => {
+    try {
+      return await redis["security"].get<T>(key);
+    } catch {
+      return null;
+    }
+  };
+  const safeSecuritySet = async (key: string, value: any, ttl?: number) => {
+    try {
+      await redis["security"].set(key, value, ttl);
+    } catch {
+      // ignore
+    }
+  };
+  const safeSecurityDel = async (key: string) => {
+    try {
+      await redis["security"].del(key);
+    } catch {
+      // ignore
+    }
+  };
+
   return {
     async login(rawAccount: string, rawPassword: string, event?: any) {
       // 1. 校验登录请求参数是否合法
@@ -47,7 +71,7 @@ export const createAuthService = (prisma: PrismaClient) => {
         const ip = getRequestIP(event);
         if (ip) {
           const ipKey = `login:ip:${ip}`;
-          const ipCount = (await redis["security"].get(ipKey)) || 0;
+          const ipCount = (await safeSecurityGet<number>(ipKey)) || 0;
           if (ipCount >= 10) {
             throw createError({
               statusCode: 429,
@@ -63,8 +87,8 @@ export const createAuthService = (prisma: PrismaClient) => {
           const ip = getRequestIP(event);
           if (ip) {
             const ipKey = `login:ip:${ip}`;
-            const ipCount = (await redis["security"].get(ipKey)) || 0;
-            await redis["security"].set(ipKey, ipCount + 1, 15 * 60);
+            const ipCount = (await safeSecurityGet<number>(ipKey)) || 0;
+            await safeSecuritySet(ipKey, ipCount + 1, 15 * 60);
           }
         }
         throw createError({ statusCode: 400, message: "账号未注册" });
@@ -72,7 +96,7 @@ export const createAuthService = (prisma: PrismaClient) => {
 
       // 6. 检查账号是否被锁定
       const lockKey = `login:lock:${user.id}`;
-      if (await redis["security"].get(lockKey)) {
+      if (await safeSecurityGet(lockKey)) {
         throw createError({
           statusCode: 403,
           message: "账号已被锁定，请30分钟后再试",
@@ -89,23 +113,23 @@ export const createAuthService = (prisma: PrismaClient) => {
       if (!isValid) {
         // 登录失败计数
         const failKey = `login:fail:${user.id}`;
-        const failCount = (await redis["security"].get(failKey)) || 0;
+        const failCount = (await safeSecurityGet<number>(failKey)) || 0;
         const newCount = failCount + 1;
-        await redis["security"].set(failKey, newCount, 15 * 60);
+        await safeSecuritySet(failKey, newCount, 15 * 60);
 
         // IP 计数增加
         if (event) {
           const ip = getRequestIP(event);
           if (ip) {
             const ipKey = `login:ip:${ip}`;
-            const ipCount = (await redis["security"].get(ipKey)) || 0;
-            await redis["security"].set(ipKey, ipCount + 1, 15 * 60);
+            const ipCount = (await safeSecurityGet<number>(ipKey)) || 0;
+            await safeSecuritySet(ipKey, ipCount + 1, 15 * 60);
           }
         }
 
         if (newCount >= 5) {
           // 锁定账号 30 分钟
-          await redis["security"].set(`login:lock:${user.id}`, 1, 30 * 60);
+          await safeSecuritySet(`login:lock:${user.id}`, 1, 30 * 60);
           throw createError({
             statusCode: 403,
             message: "账号已被锁定30分钟，请稍后再试",
@@ -119,12 +143,12 @@ export const createAuthService = (prisma: PrismaClient) => {
       }
 
       // 9. 登录成功，清除锁定和失败记录
-      await redis["security"].del(`login:fail:${user.id}`);
-      await redis["security"].del(`login:lock:${user.id}`);
+      await safeSecurityDel(`login:fail:${user.id}`);
+      await safeSecurityDel(`login:lock:${user.id}`);
       if (event) {
         const ip = getRequestIP(event);
         if (ip) {
-          await redis["security"].del(`login:ip:${ip}`);
+          await safeSecurityDel(`login:ip:${ip}`);
         }
       }
 
@@ -141,16 +165,24 @@ export const createAuthService = (prisma: PrismaClient) => {
       const refreshTokenHash = hashToken(refreshToken);
 
       // 11. 写入 Redis session（包含 csrfToken 和 refreshTokenHash）
-      await redis["session"].set(
-        sessionId,
-        {
-          userId: user.id,
-          role: user.role,
-          csrfToken,
-          refreshTokenHash,
-        },
-        7 * 24 * 3600,
-      );
+      // 会话存储是硬依赖：写入失败说明无法建立登录态，返回明确的服务不可用
+      try {
+        await redis["session"].set(
+          sessionId,
+          {
+            userId: user.id,
+            role: user.role,
+            csrfToken,
+            refreshTokenHash,
+          },
+          7 * 24 * 3600,
+        );
+      } catch {
+        throw createError({
+          statusCode: 503,
+          message: "会话服务暂不可用，请稍后重试",
+        });
+      }
 
       // 12. 异步更新最后登录时间
       userRepo.updateLastLogin(user.id).catch((err: any) => {
@@ -181,7 +213,15 @@ export const createAuthService = (prisma: PrismaClient) => {
       }
 
       const jti = payload.jti;
-      const sessionData = await redis["session"].get(jti);
+      let sessionData: any = null;
+      try {
+        sessionData = await redis["session"].get(jti);
+      } catch {
+        throw createError({
+          statusCode: 503,
+          message: "认证服务暂不可用，请稍后重试",
+        });
+      }
       const {
         userId,
         role,
@@ -194,7 +234,11 @@ export const createAuthService = (prisma: PrismaClient) => {
       // CSRF 校验
       if (csrfToken && storedCsrf && csrfToken !== storedCsrf) {
         // CSRF token 不匹配，可能被攻击
-        await redis["session"].del(jti);
+        try {
+          await redis["session"].del(jti);
+        } catch {
+          // 清理失败不阻断错误返回
+        }
         throw createError({
           statusCode: 401,
           message: "CSRF 校验失败，请重新登录",
@@ -205,7 +249,11 @@ export const createAuthService = (prisma: PrismaClient) => {
       const submittedHash = hashToken(refreshToken);
       if (refreshTokenHash && refreshTokenHash !== submittedHash) {
         // 旧 token 被重用，作废整个 session
-        await redis["session"].del(jti);
+        try {
+          await redis["session"].del(jti);
+        } catch {
+          // 清理失败不阻断错误返回
+        }
         throw createError({
           statusCode: 401,
           message: "Token 已失效，请重新登录",
@@ -223,16 +271,23 @@ export const createAuthService = (prisma: PrismaClient) => {
       const newCsrfToken = crypto.randomUUID();
       const newRefreshHash = hashToken(tokens.refreshToken);
 
-      await redis["session"].set(
-        jti,
-        {
-          userId,
-          role,
-          csrfToken: newCsrfToken,
-          refreshTokenHash: newRefreshHash,
-        },
-        7 * 24 * 3600,
-      );
+      try {
+        await redis["session"].set(
+          jti,
+          {
+            userId,
+            role,
+            csrfToken: newCsrfToken,
+            refreshTokenHash: newRefreshHash,
+          },
+          7 * 24 * 3600,
+        );
+      } catch {
+        throw createError({
+          statusCode: 503,
+          message: "会话服务暂不可用，请稍后重试",
+        });
+      }
 
       return {
         ...tokens,

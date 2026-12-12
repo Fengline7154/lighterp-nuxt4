@@ -252,7 +252,14 @@ export const createUserService = (
       // 用 cleanBody 替代 body
       if (cleanBody.email !== undefined || cleanBody.phone !== undefined) {
         const contactKey = `rate:contact:${id}`;
-        const contactCount = (await redis["security"].get(contactKey)) || 0;
+        // 限流计数依赖 Redis：读取失败时放行，避免存储故障阻断用户操作
+        let contactCount = 0;
+        try {
+          contactCount =
+            (await redis["security"].get<number>(contactKey)) || 0;
+        } catch {
+          contactCount = 0;
+        }
         if (contactCount >= 2)
           throw createError({
             statusCode: 429,
@@ -269,7 +276,11 @@ export const createUserService = (
         );
         if (!valid)
           throw createError({ statusCode: 400, message: "当前密码不正确" });
-        await redis["security"].set(contactKey, contactCount + 1, 3600);
+        try {
+          await redis["security"].set(contactKey, contactCount + 1, 3600);
+        } catch {
+          // ignore
+        }
       }
 
       const data: any = {};
@@ -279,7 +290,12 @@ export const createUserService = (
 
       if (cleanBody.newPassword) {
         const pwdKey = `rate:pwd:${id}`;
-        const pwdCount = (await redis["security"].get(pwdKey)) || 0;
+        let pwdCount = 0;
+        try {
+          pwdCount = (await redis["security"].get<number>(pwdKey)) || 0;
+        } catch {
+          pwdCount = 0;
+        }
         if (pwdCount >= 2)
           throw createError({
             statusCode: 429,
@@ -296,7 +312,11 @@ export const createUserService = (
         if (!valid)
           throw createError({ statusCode: 400, message: "旧密码不正确" });
         data.password = await bcrypt.hash(cleanBody.newPassword, SALT_ROUNDS);
-        await redis["security"].set(pwdKey, pwdCount + 1, 24 * 3600);
+        try {
+          await redis["security"].set(pwdKey, pwdCount + 1, 24 * 3600);
+        } catch {
+          // ignore
+        }
       }
 
       const updated = await userRepo.update({ id }, data);

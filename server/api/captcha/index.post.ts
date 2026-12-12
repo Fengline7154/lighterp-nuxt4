@@ -12,6 +12,9 @@ export default defineEventHandler(async (event) => {
   }
 
   const result = await verifyCaptcha(sessionId, userInput);
+  if (result.serviceUnavailable) {
+    throw createError({ statusCode: 503, message: result.message });
+  }
   return {
     code: result.success ? 200 : 400,
     data: {

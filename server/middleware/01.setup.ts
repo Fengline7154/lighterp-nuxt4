@@ -22,7 +22,15 @@ export default defineEventHandler(async (event) => {
   }
 
   const sessionRedis = createRedisClient("session");
-  const cached = (await sessionRedis.get(CACHE_KEY)) as boolean | null;
+
+  // 读取失败按"未命中"处理，回源数据库；避免 Redis 故障导致所有页面 500
+  let cached: boolean | null = null;
+  try {
+    cached = (await sessionRedis.get(CACHE_KEY)) as boolean | null;
+  } catch {
+    cached = null;
+  }
+
   if (cached === true) {
     return; // 已初始化，直接放行
   }
@@ -39,8 +47,12 @@ export default defineEventHandler(async (event) => {
   const count = await prisma.user.count();
   const initialized = count > 0;
 
-  // 回写缓存
-  await sessionRedis.set(CACHE_KEY, initialized, CACHE_TTL);
+  // 回写缓存；失败不影响后续流程
+  try {
+    await sessionRedis.set(CACHE_KEY, initialized, CACHE_TTL);
+  } catch {
+    // ignore
+  }
 
   if (!initialized) {
     // 清除可能残留的旧 token，防止认证中间件卡住
