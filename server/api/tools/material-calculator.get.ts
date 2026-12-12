@@ -3,6 +3,7 @@ import { usePrisma } from "~~/server/config/prisma";
 import { createReceiptService } from "~~/server/services/receipt.service";
 import { createBomRepository } from "~~/server/repositories/postgres/bom.repository";
 import { createInventoryRepository } from "~~/server/repositories/postgres/inventory.repository";
+import { createPurchaseOrderRepository } from "~~/server/repositories/postgres/purchase-order.repository";
 import { requirePermission } from "~~/server/utils/requirePermission";
 
 export default defineEventHandler(async (event) => {
@@ -15,6 +16,7 @@ export default defineEventHandler(async (event) => {
   const prisma = usePrisma();
   const receiptService = createReceiptService(prisma);
   const bomRepo = createBomRepository(prisma);
+  const purchaseOrderRepo = createPurchaseOrderRepository(prisma);
 
   const publishedBom = await bomRepo.findActiveByProductId(productId);
   if (!publishedBom) return { data: [] };
@@ -36,6 +38,10 @@ export default defineEventHandler(async (event) => {
   });
   const invMap = new Map(inventories.map((i) => [i.productId, i]));
 
+  // 在途（采购已下单未入库量）
+  const inTransitMap =
+    await purchaseOrderRepo.sumInTransitByProductIds(productIds);
+
   const result = [...materialMap.entries()].map(([materialId, demand]) => {
     const p = productMap.get(materialId);
     const inv = invMap.get(materialId);
@@ -43,13 +49,22 @@ export default defineEventHandler(async (event) => {
       ? Math.max(0, Number(inv.quantity) - Number(inv.reservedQty))
       : 0;
     const demandNum = Number(demand.toString());
+    const shortage = Math.max(0, demandNum - available);
+
+    // 在途与预计缺口（缺口扣除在途后的剩余）
+    const inTransitDecimal = inTransitMap.get(materialId);
+    const inTransit = inTransitDecimal ? Number(inTransitDecimal.toString()) : 0;
+    const expectedShortage = Math.max(0, shortage - inTransit);
+
     return {
       productId: materialId,
       productName: p?.name || materialId,
       unit: p?.unit || "",
       demand: demandNum,
       available,
-      shortage: Math.max(0, demandNum - available),
+      shortage,
+      inTransit,
+      expectedShortage,
     };
   });
 

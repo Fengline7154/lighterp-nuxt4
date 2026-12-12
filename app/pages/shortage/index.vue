@@ -20,6 +20,11 @@
             <th
               class="text-right px-4 py-3 text-xs font-medium text-slate-500 uppercase"
             >
+              在途
+            </th>
+            <th
+              class="text-right px-4 py-3 text-xs font-medium text-slate-500 uppercase"
+            >
               总需求
             </th>
             <th
@@ -31,6 +36,11 @@
               class="text-right px-4 py-3 text-xs font-medium uppercase text-red-500"
             >
               实际缺口
+            </th>
+            <th
+              class="text-right px-4 py-3 text-xs font-medium uppercase text-amber-600"
+            >
+              预计缺口
             </th>
             <th
               class="text-right px-4 py-3 text-xs font-medium text-slate-500 uppercase"
@@ -52,10 +62,16 @@
           >
             <td class="px-4 py-3 text-sm font-medium">{{ s.productName }}</td>
             <td class="px-4 py-3 text-sm text-right">{{ s.available }}</td>
+            <td class="px-4 py-3 text-sm text-right text-slate-500">
+              {{ s.inTransit }}
+            </td>
             <td class="px-4 py-3 text-sm text-right">{{ s.demand }}</td>
             <td class="px-4 py-3 text-sm text-right">{{ s.orderCount }}</td>
             <td class="px-4 py-3 text-sm text-right font-bold text-red-600">
               {{ s.realShortage }}
+            </td>
+            <td class="px-4 py-3 text-sm text-right font-medium text-amber-600">
+              {{ s.expectedShortage }}
             </td>
             <td class="px-4 py-3 text-sm text-right text-slate-500">
               {{ s.unit || "-" }}
@@ -84,10 +100,14 @@
           <span class="font-medium text-sm">{{ s.productName }}</span>
           <span class="text-xs text-slate-400">{{ s.unit || "-" }}</span>
         </div>
-        <div class="grid grid-cols-3 gap-2 text-center text-sm">
+        <div class="grid grid-cols-2 gap-2 text-center text-sm">
           <div>
             <span class="text-xs text-slate-400 block">库存</span
             >{{ s.available }}
+          </div>
+          <div>
+            <span class="text-xs text-slate-400 block">在途</span
+            >{{ s.inTransit }}
           </div>
           <div>
             <span class="text-xs text-slate-400 block">需求</span>{{ s.demand }}
@@ -101,6 +121,8 @@
           实际缺口：<span class="font-bold text-red-600">{{
             s.realShortage
           }}</span>
+          <span class="ml-3 text-slate-500">预计缺口：</span>
+          <span class="font-bold text-amber-600">{{ s.expectedShortage }}</span>
         </div>
         <button
           @click="openDetail(s.productId)"

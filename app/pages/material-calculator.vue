@@ -67,7 +67,17 @@
                 <th
                   class="text-right px-4 py-2 text-xs font-medium text-slate-500 uppercase"
                 >
+                  在途
+                </th>
+                <th
+                  class="text-right px-4 py-2 text-xs font-medium text-slate-500 uppercase"
+                >
                   缺口
+                </th>
+                <th
+                  class="text-right px-4 py-2 text-xs font-medium text-amber-600 uppercase"
+                >
+                  预计缺口
                 </th>
               </tr>
             </thead>
@@ -83,11 +93,22 @@
                 </td>
                 <td class="px-4 py-2 text-right">{{ m.demand }}</td>
                 <td class="px-4 py-2 text-right">{{ m.available }}</td>
+                <td class="px-4 py-2 text-right text-slate-500">
+                  {{ m.inTransit }}
+                </td>
                 <td
                   class="px-4 py-2 text-right font-medium"
                   :class="m.shortage > 0 ? 'text-red-600' : 'text-green-600'"
                 >
                   {{ m.shortage }}
+                </td>
+                <td
+                  class="px-4 py-2 text-right font-medium"
+                  :class="
+                    m.expectedShortage > 0 ? 'text-amber-600' : 'text-green-600'
+                  "
+                >
+                  {{ m.expectedShortage }}
                 </td>
               </tr>
             </tbody>
@@ -103,13 +124,21 @@
               {{ m.productName }}
               <span class="text-xs text-slate-400">{{ m.unit }}</span>
             </div>
-            <div class="flex justify-between text-xs mt-1">
+            <div class="flex flex-wrap gap-x-3 justify-between text-xs mt-1">
               <span>需求: {{ m.demand }}</span>
               <span>可用: {{ m.available }}</span>
+              <span>在途: {{ m.inTransit }}</span>
               <span
                 :class="m.shortage > 0 ? 'text-red-600' : 'text-green-600'"
                 class="font-medium"
                 >缺口: {{ m.shortage }}</span
+              >
+              <span
+                :class="
+                  m.expectedShortage > 0 ? 'text-amber-600' : 'text-green-600'
+                "
+                class="font-medium"
+                >预计缺口: {{ m.expectedShortage }}</span
               >
             </div>
           </div>

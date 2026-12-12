@@ -80,9 +80,19 @@
               预留量
             </th>
             <th
+              class="text-right px-4 py-3 text-xs font-medium text-slate-500 uppercase"
+            >
+              在途
+            </th>
+            <th
               class="text-center px-4 py-3 text-xs font-medium text-slate-500 uppercase"
             >
               缺口
+            </th>
+            <th
+              class="text-center px-4 py-3 text-xs font-medium text-slate-500 uppercase"
+            >
+              预计缺口
             </th>
             <th
               class="text-left px-4 py-3 text-xs font-medium text-slate-500 uppercase cursor-pointer select-none"
@@ -125,6 +135,9 @@
             <td class="px-4 py-3 text-sm text-right text-slate-500">
               {{ inv.reservedQty || "0" }}
             </td>
+            <td class="px-4 py-3 text-sm text-right text-slate-500">
+              {{ inv.inTransit || "0" }}
+            </td>
             <td class="px-4 py-3 text-sm text-center">
               <span v-if="Number(inv.shortageQty) > 0" class="font-medium">
                 <span class="text-red-500">{{ inv.shortageQty }}</span>
@@ -139,6 +152,14 @@
                   >待采购</span
                 >
               </span>
+              <span v-else class="text-slate-400">0</span>
+            </td>
+            <td class="px-4 py-3 text-sm text-center">
+              <span
+                v-if="Number(inv.expectedShortageQty) > 0"
+                class="text-red-500 font-medium"
+                >{{ inv.expectedShortageQty }}</span
+              >
               <span v-else class="text-slate-400">0</span>
             </td>
             <td class="px-4 py-3 text-sm text-slate-500">
@@ -193,7 +214,7 @@
           }}</span>
         </div>
         <div class="font-medium">{{ inv.productName }}</div>
-        <div class="grid grid-cols-4 gap-2 text-center text-sm">
+        <div class="grid grid-cols-3 gap-2 text-center text-sm">
           <div>
             <span class="text-xs text-slate-400 block">总库存</span>
             {{ inv.quantity }}
@@ -216,6 +237,10 @@
             {{ inv.reservedQty || "0" }}
           </div>
           <div>
+            <span class="text-xs text-slate-400 block">在途</span>
+            {{ inv.inTransit || "0" }}
+          </div>
+          <div>
             <span class="text-xs text-slate-400 block">缺口</span>
             <span v-if="Number(inv.shortageQty) > 0">
               <span class="text-red-500">{{ inv.shortageQty }}</span>
@@ -229,6 +254,16 @@
                 class="ml-0.5 text-[10px] px-1 py-0.5 bg-red-100 text-red-700 rounded"
                 >待采购</span
               >
+            </span>
+            <span v-else>0</span>
+          </div>
+          <div>
+            <span class="text-xs text-slate-400 block">预计缺口</span>
+            <span
+              v-if="Number(inv.expectedShortageQty) > 0"
+              class="text-red-500"
+            >
+              {{ inv.expectedShortageQty }}
             </span>
             <span v-else>0</span>
           </div>

@@ -1,6 +1,7 @@
 // server/services/analytics.service.ts
 import type { PrismaClient } from "~~/prisma/generated/client";
 import { createBomRepository } from "~~/server/repositories/postgres/bom.repository";
+import { createPurchaseOrderRepository } from "~~/server/repositories/postgres/purchase-order.repository";
 import {
   createDecimal,
   type IDecimal,
@@ -8,6 +9,7 @@ import {
 
 export const createAnalyticsService = (prisma: PrismaClient) => {
   const bomRepo = createBomRepository(prisma);
+  const purchaseOrderRepo = createPurchaseOrderRepository(prisma);
 
   return {
     /** 仪表盘汇总 */
@@ -285,6 +287,10 @@ export const createAnalyticsService = (prisma: PrismaClient) => {
       });
       const invMap = new Map(inventories.map((i) => [i.productId, i]));
 
+      // 在途（采购已下单未入库量）
+      const inTransitMap =
+        await purchaseOrderRepo.sumInTransitByProductIds(allMaterialIds);
+
       // 计算缺口（考虑预留被抽调）
       const shortages: Array<{
         productId: string;
@@ -294,6 +300,8 @@ export const createAnalyticsService = (prisma: PrismaClient) => {
         demand: string;
         available: string;
         realShortage: string;
+        inTransit: string;
+        expectedShortage: string;
         orderCount: number;
       }> = [];
 
@@ -320,6 +328,11 @@ export const createAnalyticsService = (prisma: PrismaClient) => {
         }
         if (realShortage.lt(0)) realShortage = createDecimal(0);
 
+        const inTransit = inTransitMap.get(productId) || createDecimal(0);
+        // 预计缺口 = 实际缺口扣除在途后的剩余，最小为 0
+        let expectedShortage = realShortage.minus(inTransit);
+        if (expectedShortage.lt(0)) expectedShortage = createDecimal(0);
+
         if (realShortage.gt(0)) {
           shortages.push({
             productId,
@@ -329,6 +342,8 @@ export const createAnalyticsService = (prisma: PrismaClient) => {
             demand: totalDemand.toString(),
             available: availableQty.gt(0) ? availableQty.toString() : "0",
             realShortage: realShortage.toString(),
+            inTransit: inTransit.toString(),
+            expectedShortage: expectedShortage.toString(),
             orderCount: data.orders.length,
           });
         }

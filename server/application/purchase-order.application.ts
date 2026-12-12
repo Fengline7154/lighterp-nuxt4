@@ -284,10 +284,19 @@ export const createPurchaseOrderApplication = (prisma: PrismaClient) => {
           txCtx,
         );
 
-        // 7. 判断是否全部入库
-        const updatedItem = order.items.find((i: any) => i.id === orderItemId);
+        // 7. 按全单明细判断是否全部入库
+        //    当前行取本次入库后的累计值，其余行取数据库中已记录的值，
+        //    否则多明细采购单会在单行收满时被提前置为 COMPLETED，导致其余明细无法继续入库
         const newReceived = received.plus(qty);
-        if (newReceived.gte(total)) {
+        const allReceived = order.items.every((i: any) => {
+          const lineReceived =
+            i.id === orderItemId
+              ? newReceived
+              : createDecimal(String(i.receivedQty));
+          return lineReceived.gte(createDecimal(String(i.quantity)));
+        });
+
+        if (allReceived) {
           await purchaseOrderService.updateStatus(orderId, "COMPLETED", txCtx);
         } else if (order.status === "APPROVED") {
           await purchaseOrderService.updateStatus(orderId, "PARTIAL", txCtx);

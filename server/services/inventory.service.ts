@@ -2,6 +2,7 @@
 import { createInventoryRepository } from "~~/server/repositories/postgres/inventory.repository";
 import { createProductRepository } from "~~/server/repositories/postgres/product.repository";
 import { createInventoryLocationRepository } from "../repositories/postgres/inventory-location.repository";
+import { createPurchaseOrderRepository } from "../repositories/postgres/purchase-order.repository";
 import { createError } from "h3";
 import type { PrismaClient } from "~~/prisma/generated/client";
 import {
@@ -29,6 +30,7 @@ export const createInventoryService = (prisma: PrismaClient) => {
   const invRepo = createInventoryRepository(prisma);
   const productRepo = createProductRepository(prisma);
   const invLocRepo = createInventoryLocationRepository(prisma);
+  const purchaseOrderRepo = createPurchaseOrderRepository(prisma);
   /** 边展边判断累加缺口 */
   async function accumulateShortageRecursive(
     productId: string,
@@ -146,11 +148,18 @@ export const createInventoryService = (prisma: PrismaClient) => {
       // 计算缺口 Map
       const shortageMap = await this.getShortageMap(productIds);
 
+      // 计算在途 Map（采购已下单未入库量）
+      const inTransitMap =
+        await purchaseOrderRepo.sumInTransitByProductIds(productIds);
+
       result.data = result.data.map((i: any) => {
         const qty = createDecimal(String(i.quantity));
         const reserved = createDecimal(String(i.reservedQty));
         const available = qty.minus(reserved);
         const shortage = shortageMap.get(i.productId) || createDecimal(0);
+        const inTransit = inTransitMap.get(i.productId) || createDecimal(0);
+        // 预计缺口 = 当前缺口扣除在途后的剩余，最小为 0
+        const expectedShortage = shortage.minus(inTransit);
 
         return {
           ...i,
@@ -158,6 +167,11 @@ export const createInventoryService = (prisma: PrismaClient) => {
           category: i.product?.category || "",
           availableQty: available.toString(),
           shortageQty: shortage.toString(),
+          inTransit: inTransit.toString(),
+          expectedAvailableQty: available.plus(inTransit).toString(),
+          expectedShortageQty: expectedShortage.gt(0)
+            ? expectedShortage.toString()
+            : "0",
         };
       });
 

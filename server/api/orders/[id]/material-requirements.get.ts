@@ -2,6 +2,7 @@
 import { usePrisma } from "~~/server/config/prisma";
 import { createBomRepository } from "~~/server/repositories/postgres/bom.repository";
 import { createOrderReservationRepository } from "~~/server/repositories/postgres/order-reservation.repository";
+import { createPurchaseOrderRepository } from "~~/server/repositories/postgres/purchase-order.repository";
 import { requirePermission } from "~~/server/utils/requirePermission";
 
 export default defineEventHandler(async (event) => {
@@ -99,6 +100,11 @@ export default defineEventHandler(async (event) => {
   });
   const invMap = new Map(inventories.map((i) => [i.productId, i]));
 
+  // 在途（采购已下单未入库量）
+  const purchaseOrderRepo = createPurchaseOrderRepository(prisma);
+  const inTransitMap =
+    await purchaseOrderRepo.sumInTransitByProductIds(productIds);
+
   // 4. 计算缺口
   const isApproved = order.status !== "PENDING";
   const result = [...materialMap.entries()].map(([materialId, data]) => {
@@ -118,6 +124,12 @@ export default defineEventHandler(async (event) => {
     const demandNum = data.demand;
     const shortage = Math.max(0, demandNum - effectiveAvailable);
 
+    // 在途与预计缺口（缺口扣除在途后的剩余）
+    const inTransitDecimal = inTransitMap.get(materialId);
+    const inTransit = inTransitDecimal ? Number(inTransitDecimal.toString()) : 0;
+    const expectedAvailable = effectiveAvailable + inTransit;
+    const expectedShortage = Math.max(0, demandNum - expectedAvailable);
+
     return {
       productId: materialId,
       productName: p?.name || data.productName || materialId,
@@ -129,6 +141,9 @@ export default defineEventHandler(async (event) => {
       orderReserved: isApproved ? orderReserved : undefined,
       effectiveAvailable,
       shortage,
+      inTransit,
+      expectedAvailable,
+      expectedShortage,
     };
   });
 
