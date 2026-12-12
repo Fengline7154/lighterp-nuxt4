@@ -48,6 +48,13 @@ export default defineNuxtConfig({
         db: 2,
         ttl: 3600,
       },
+      // 业务快照缓存（物料缺口等）
+      cache: {
+        driver: "redis",
+        url: process.env.NUXT_REDIS_URL,
+        db: 3,
+        ttl: 120,
+      },
     },
   },
 });

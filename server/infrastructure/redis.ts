@@ -16,11 +16,7 @@ const DATABASE_CONFIG = [
   { name: "session", description: "存储会话信息" },
   { name: "captcha", description: "存储验证码" },
   { name: "security", description: "存储安全相关数据" },
-  // 未来可以轻松添加新数据库：
-  //不过前提是nuxt配置文件中已经配置了相应的存储挂载点
-  // { name: 'cache', description: '缓存数据' },
-  // { name: 'queue', description: '队列数据' },
-  // { name: 'analytics', description: '分析数据' },
+  { name: "cache", description: "业务快照缓存" },
 ] as const;
 
 // 从配置中提取存储名称数组
