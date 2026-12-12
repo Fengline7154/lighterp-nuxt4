@@ -61,7 +61,9 @@ export const createMaterialShortageService = (prisma: PrismaClient) => {
      * @param options.orderId 仅统计指定订单（订单内物料需求分析用）
      * @returns entries 按产品 ID 索引的缺口快照；totalOrders 参与统计的订单数
      */
-    async compute(options: { orderId?: string } = {}) {
+    async compute(
+      options: { orderId?: string; includeProductIds?: string[] } = {},
+    ) {
       const entries = new Map<string, MaterialShortageEntry>();
 
       const ensure = (productId: string): MaterialShortageEntry => {
@@ -204,6 +206,10 @@ export const createMaterialShortageService = (prisma: PrismaClient) => {
       }
 
       // 3. 汇总库存、在途并计算缺口
+      // 无需求记录的物料（如成品自身、库存页上的其他产品）同样需要返回在途
+      for (const productId of options.includeProductIds ?? []) {
+        ensure(productId);
+      }
       const productIds = [...entries.keys()];
       const inTransitMap =
         await purchaseOrderRepo.sumInTransitByProductIds(productIds);

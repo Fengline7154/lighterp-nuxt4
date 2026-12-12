@@ -99,8 +99,10 @@ export const createInventoryApplication = (prisma: PrismaClient) => {
         params.keyword,
       );
 
-      // 全量缺口快照（含在途），按当前页产品取子集
-      const { entries } = await materialShortageService.compute();
+      // 缺口快照（含在途）；把当前页产品一并纳入，确保无需求的成品也能取到在途
+      const { entries } = await materialShortageService.compute({
+        includeProductIds: result.data.map((row: any) => row.productId),
+      });
 
       result.data = result.data.map((row: any) => {
         const entry = entries.get(row.productId);
