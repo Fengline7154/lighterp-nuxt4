@@ -1,5 +1,5 @@
 // server/utils/requireDataAccess.ts
-import { H3Event } from "h3";
+import type { H3Event } from "h3";
 
 interface AccessCheckOptions {
   /** 目标数据所属用户ID */

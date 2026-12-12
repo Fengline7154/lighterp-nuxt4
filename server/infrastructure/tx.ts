@@ -30,7 +30,7 @@ export function createPrismaTxContext(tx: Prisma.TransactionClient): TxContext {
 export function isPrismaTransactionClient(
   prisma: PrismaClient | Prisma.TransactionClient,
 ): prisma is Prisma.TransactionClient {
-  // Prisma 事务客户端具有 $transaction 方法（但普通客户端也有），更准确判断可检查特定属性，
-  // 这里简单处理，因为类型上已经由调用方保证。
-  return true; // 如果你需要严格判断，可改用 `'$use' in prisma` 等特征，但非必须
+  // Prisma 的事务客户端不暴露 $transaction / $connect / $disconnect 等方法，
+  // 故以 $transaction 是否存在作为运行时判据。
+  return !("$transaction" in prisma);
 }

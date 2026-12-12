@@ -184,21 +184,24 @@ export function createPrismaBaseRepository<Model extends keyof PrismaClient>(
 
     /**
      * 批量更新记录（每条记录独立更新）
+     *
+     * 说明：Prisma 的事务客户端不暴露 $transaction，
+     * 因此传入 tx 时直接复用该事务；未传入时才自行开启事务以保证原子性。
      */
     async updateMany(
       updates: Array<{ id: string; data: any }>,
       tx?: TxContext,
     ) {
-      const client = getClient(tx);
-      return client.$transaction(async (innerTx: any) => {
+      const run = async (client: any) => {
         const results = [];
         for (const { id, data } of updates) {
-          results.push(
-            (innerTx as any)[modelName].update({ where: { id }, data }),
-          );
+          results.push(client[modelName].update({ where: { id }, data }));
         }
         return Promise.all(results);
-      });
+      };
+
+      if (tx) return run(tx.prisma);
+      return prisma.$transaction((innerTx) => run(innerTx));
     },
 
     /**

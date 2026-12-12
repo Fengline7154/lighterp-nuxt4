@@ -1,5 +1,5 @@
 // server/utils/requirePermission.ts
-import { H3Event } from "h3";
+import type { H3Event } from "h3";
 import { createUserRepository } from "~~/server/repositories/postgres/user.repository";
 import { usePrisma } from "~~/server/config/prisma";
 
